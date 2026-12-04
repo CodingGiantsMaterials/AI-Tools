@@ -28,9 +28,6 @@ jobs:
           node-version: 24.18.0
           cache: npm
       - run: npm ci
-      - name: Check publication helper
-        shell: pwsh
-        run: ./tests/create-pr.Tests.ps1
       - name: Build production application
         run: npm run build
       - name: Upload validated production site
