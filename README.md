@@ -37,10 +37,9 @@ in the [Player README](apps/player/README.md#development-and-checks).
 ## GitHub Pages
 
 In repository **Settings → Pages**, choose **GitHub Actions** as the publishing
-source. The [workflow](.github/workflows/pages.yml) installs dependencies, checks
-the publication helper and builds all applications for pull requests and pushes
-to `main`. It publishes `dist` only from `main` and can also be run manually
-on that branch.
+source. The [workflow](.github/workflows/pages.yml) installs dependencies and
+builds all applications for pull requests and pushes to `main`. It publishes
+`dist` only from `main` and can also be run manually on that branch.
 
 Every deployment contains all applications, so a failed build of one blocks
 publication of the others. Verify the Actions run and the published asset
