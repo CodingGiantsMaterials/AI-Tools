@@ -3,11 +3,11 @@ import { isActive, type AudioController, type AudioEvent } from '../audio/audio-
 import { isDuplicate, trackOrder, withSlot, type Slots, type Track } from '../domain/library';
 import { isMp3 } from '../domain/mp3';
 import { afterManualChange, defaultSession, nextRepeat, step, type Repeat, type Session, type StepReason } from '../domain/playback';
-import { LibraryError, type Cover, type LibraryStore } from './library-repository';
+import { LibraryError, type Cover, type LibraryStore, type StoredLibrary } from './library-repository';
 
 export type Notice =
   | { code: 'notMp3' | 'duplicate' | 'quota' | 'saveFailed' | 'readFailed' | 'deleteFailed' | 'notImage'; name: string }
-  | { code: 'coverQuota' | 'coverFailed' | 'coverDisplay' | 'unavailable' };
+  | { code: 'coverQuota' | 'coverFailed' | 'coverDisplay' | 'unavailable' | 'demoIncomplete' };
 
 export interface LibraryState {
   /** Nothing is saved and no library command runs until the stored state has been read. */
@@ -18,6 +18,7 @@ export interface LibraryState {
   pending: Readonly<Record<number, 'adding' | 'deleting'>>;
   cover: Cover | null;
   coverPending: boolean;
+  demoLoading: boolean;
   repeat: Repeat;
   shuffle: boolean;
   used: readonly string[];
@@ -33,7 +34,27 @@ export const demoTracks: readonly string[] = [
   'Hip Hop.mp3',
 ];
 
-const initial: LibraryState = { phase: 'loading', slots: [], tracks: {}, pending: {}, cover: null, coverPending: false,
+function needsDemo({ cover, pendingDemo }: StoredLibrary): boolean {
+  return !cover || pendingDemo === null || pendingDemo.length > 0;
+}
+
+async function fetchDemoFile(name: string): Promise<Blob | null> {
+  const url = `${import.meta.env.BASE_URL}demo/${encodeURIComponent(name)}`;
+  // Retry a transient network failure once without downloading successful files again.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const signal = AbortSignal.timeout(15_000);
+    try {
+      const response = await fetch(url, { signal });
+      if (response.ok) return await response.blob();
+      if (response.status < 500) break;
+    } catch {
+      if (signal.aborted) break;
+    }
+  }
+  return null;
+}
+
+const initial: LibraryState = { phase: 'loading', slots: [], tracks: {}, pending: {}, cover: null, coverPending: false, demoLoading: false,
   repeat: defaultSession.repeat, shuffle: defaultSession.shuffle, used: defaultSession.used, notice: null };
 const progressSaveInterval = 5000;
 
@@ -199,58 +220,91 @@ export class LibraryController {
   }
 
   private async load(): Promise<void> {
-    let stored = await this.repository.load().catch(() => null);
-    if (!stored) { this.publish({ ...this.state, phase: 'unavailable', notice: { code: 'unavailable' } }); return; }
-    if (this.demo && stored.tracks.length === 0 && !stored.cover) {
-      await this.seedDemo();
-      stored = await this.repository.load().catch(() => null);
-      if (!stored) { this.publish({ ...this.state, phase: 'unavailable', notice: { code: 'unavailable' } }); return; }
+    let stored: StoredLibrary | null = null;
+    let initFailed = false;
+    try {
+      stored = await this.repository.load(this.demo ? demoTracks.length : 0);
+    } catch (error) {
+      // A refused progress write must not hide an otherwise readable library.
+      if (this.demo && error instanceof LibraryError && (error.code === 'write' || error.code === 'quota')) {
+        initFailed = true;
+        stored = await this.repository.load().catch(() => null);
+      }
     }
+    if (!stored) {
+      this.publish({ ...this.state, phase: 'unavailable', notice: { code: 'unavailable' } });
+      return;
+    }
+    const demoLoading = this.demo && !initFailed && needsDemo(stored);
+    const notice: Notice | null = initFailed ? { code: 'demoIncomplete' } : null;
     const { tracks, slots, cover, session } = stored;
-    this.publish({ ...this.state, phase: 'ready', slots, cover, tracks: Object.fromEntries(tracks.map((track) => [track.id, track])),
+    this.publish({ ...this.state, phase: 'ready', slots, cover, demoLoading, notice, tracks: Object.fromEntries(tracks.map((track) => [track.id, track])),
       repeat: session.repeat, shuffle: session.shuffle, used: session.used });
     this.audio.setMuted(session.muted);
     // Reopening restores the saved track and position, paused.
     if (session.currentTrackId) this.prepare(session.currentTrackId, false, session.position);
+    if (demoLoading) void this.seedDemo(stored);
   }
 
-  private async seedDemo(): Promise<void> {
-    const baseUrl = import.meta.env.BASE_URL;
-    try {
-      const fetchBlob = async (url: string): Promise<Blob | null> => {
-        const res = await fetch(url);
-        return res.ok ? res.blob() : null;
-      };
-      const [coverBlob, ...trackBlobs] = await Promise.all([
-        fetchBlob(`${baseUrl}demo/cover.png`).catch(() => null),
-        ...demoTracks.map((name) => fetchBlob(`${baseUrl}demo/${encodeURIComponent(name)}`).catch(() => null)),
-      ]);
-
-      if (coverBlob) {
-        const format = await imageFormat(coverBlob);
-        if (format) {
-          await this.repository.replaceCover({ imageId: crypto.randomUUID(), format, blob: coverBlob });
+  private async seedDemo(stored: StoredLibrary): Promise<void> {
+    const pending = stored.pendingDemo ?? [];
+    await Promise.allSettled([
+      stored.cover ? null : this.addDemoCover(),
+      this.addDemoTracks(pending),
+    ]);
+    // Another tab may have supplied a missing file. Never restore an old playback snapshot here.
+    const latest = await this.repository.load().catch(() => null);
+    let { slots, tracks, cover, notice } = this.state;
+    if (latest) {
+      for (const index of pending) {
+        const id = latest.slots[index];
+        const track = latest.tracks.find((item) => item.id === id);
+        if (track && !slots[index] && !this.state.pending[index]) {
+          slots = withSlot(slots, index, track.id);
+          tracks = { ...tracks, [track.id]: track };
         }
       }
-
-      let firstTrackId: string | null = null;
-      for (let index = 0; index < demoTracks.length; index++) {
-        const blob = trackBlobs[index];
-        const name = demoTracks[index];
-        if (!blob || !name || !await isMp3(blob)) continue;
-        const id = crypto.randomUUID();
-        if (firstTrackId === null) firstTrackId = id;
-        const track: Track = { id, name, size: blob.size, type: 'audio/mpeg', lastModified: Date.now() };
-        await this.repository.addTrack(track, blob, index);
-      }
-
-      if (firstTrackId) {
-        await this.repository.saveSession({ ...defaultSession, currentTrackId: firstTrackId, position: 0 });
-      }
-      void this.requestPersistence();
-    } catch {
-      // Best effort seeding; failures leave the library in whatever state was written.
+      cover ??= latest.cover;
     }
+    if (!latest || needsDemo(latest)) notice ??= { code: 'demoIncomplete' };
+    this.publish({ ...this.state, slots, tracks, cover, notice, demoLoading: false });
+  }
+
+  private async addDemoCover(): Promise<void> {
+    const blob = await fetchDemoFile('cover.png');
+    const format = blob && await imageFormat(blob);
+    if (!blob || !format) return;
+    const cover = await this.repository.replaceCover({ imageId: crypto.randomUUID(), format, blob }, 'ifMissing');
+    if (!this.state.cover) this.publish({ ...this.state, cover });
+    void this.requestPersistence();
+  }
+
+  private async addDemoTracks(pending: number[]): Promise<void> {
+    const downloads = pending.map((index) => {
+      const name = demoTracks[index];
+      return name && { index, name, file: fetchDemoFile(name) };
+    });
+    const writes: Promise<void>[] = [];
+    for (const row of downloads) {
+      if (!row) continue;
+      const write = this.addDemoTrack(row.index, row.name, row.file).catch(() => {
+        // The committed progress record distinguishes a failure from another tab winning the row.
+      });
+      // Start downloads together but give the first playable row the initial selection.
+      if (this.state.slots.some(Boolean)) writes.push(write);
+      else await write;
+    }
+    await Promise.all(writes);
+  }
+
+  private async addDemoTrack(index: number, name: string, file: Promise<Blob | null>): Promise<void> {
+    const blob = await file;
+    if (!blob || !await isMp3(blob) || this.state.pending[index]) return;
+    const track: Track = { id: crypto.randomUUID(), name, size: blob.size, type: 'audio/mpeg', lastModified: Date.now() };
+    const selected = await this.repository.addTrack(track, blob, index, 'demo');
+    this.publish({ ...this.state, slots: withSlot(this.state.slots, index, track.id), tracks: { ...this.state.tracks, [track.id]: track } });
+    if (selected && !this.audio.getSnapshot().trackId) this.prepare(track.id, false);
+    void this.requestPersistence();
   }
 
   private prepare(trackId: string, play: boolean, position = 0): void {

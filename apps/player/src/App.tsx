@@ -19,7 +19,7 @@ export function isDemoPath(pathname: string): boolean {
 
 function noticeText(notice: Notice, m: Messages): string {
   switch (notice.code) {
-    case 'coverQuota': case 'coverFailed': case 'coverDisplay': case 'unavailable': return m[notice.code];
+    case 'coverQuota': case 'coverFailed': case 'coverDisplay': case 'unavailable': case 'demoIncomplete': return m[notice.code];
     default: return m[notice.code](notice.name);
   }
 }
@@ -67,7 +67,8 @@ export function App({ isDemo = typeof window !== 'undefined' && isDemoPath(windo
     };
   }, [audio, library]);
 
-  const status = libraryState.notice ? noticeText(libraryState.notice, m) : audioState.error ? m[audioErrors[audioState.error]] : '';
+  const status = libraryState.notice ? noticeText(libraryState.notice, m)
+    : audioState.error ? m[audioErrors[audioState.error]] : libraryState.demoLoading ? m.demoLoading : '';
   return <div className={styles.app}>
     <Header className={styles.header} title="Player" language={language} theme={theme} labels={m}
       onLanguageChange={(value) => { setLanguage(value); savePreference(preferencePrefix, 'language', value); }}

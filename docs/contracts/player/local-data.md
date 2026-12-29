@@ -24,6 +24,29 @@ it reloads. The database name identifies the application; it is not an
 isolation boundary from other
 [same-origin applications](../shared.md#shared-origin).
 
+## Demo library
+
+`/AI-Tools/Player/demo/` uses a separate database, `ai-tools-player-demo`,
+with the same schema. A second record in the `session` store holds
+`{ id: 'demo', pending: number[] }`. Its row indices survive playback saves.
+The initial `load(demoSize)` uses a read-write transaction to initialize the
+list once and discard occupied rows left by interrupted imports. Adding or
+removing a track clears its index in the same transaction. A demo download
+must still be pending when it commits, even if another tab filled the row
+and then cleared it. Only insertion into an empty library selects a track.
+The transaction saves that selection with the file.
+
+The controller makes the saved library available before downloading missing
+files. Each request has a 15-second timeout including the response body.
+Network errors and server errors get one retry. A timeout ends the attempt.
+The default cover is saved only if the write transaction finds no valid
+cover. Import completion keeps the active playback state and reports any
+remaining missing files.
+
+Older demo libraries have no progress record. An empty list, including one
+with a saved cover, starts the import. Existing nonempty lists are preserved
+because a missing row may have been cleared by the user.
+
 ## Transactions
 
 Each operation validates and prepares its input before it starts one
@@ -38,13 +61,16 @@ succeeds only on the transaction's `complete` event. Failures reject with
   of a track placed twice. It validates each session field separately, uses
   defaults for invalid ones, and keeps the current and used tracks only when
   they are placed.
-- `addTrack(track, file, index)` writes the track, its file and its slot in one
-  `tracks`, `audioBlobs` and `slots` transaction. A row that belongs to an
-  existing track aborts with `conflict`; a slot whose track is missing is
-  reused.
+- `addTrack(track, file, index, source = 'user')` writes the track, its file
+  and its slot in one transaction covering `tracks`, `audioBlobs`, `slots` and
+  `session`. It returns whether the transaction selected the first demo track.
+  An occupied row aborts with `conflict`. A slot whose track is missing is
+  reusable.
 - `deleteTrack(trackId, index)` removes the track, its file and, while it still
   references the track, its slot in one transaction.
-- `replaceCover(cover)` and `saveSession(session)` each put one record.
+- `replaceCover(cover, mode = 'replace')` returns the stored cover. The demo
+  uses `'ifMissing'` to preserve an existing cover.
+- `saveSession(session)` writes the playback record.
 - `readAudio(trackId)` returns the stored file or rejects with `missing`.
 
 Tabs are not synchronized. Each tab shows the state it loaded, the session
@@ -53,13 +79,13 @@ library change is one transaction, no tab can leave a partial track or cover.
 
 ## Library controller
 
-`LibraryController(repository, audio, random = Math.random)` in
+`LibraryController(repository, audio, random = Math.random, demo = false)` in
 `apps/player/src/library/library-controller.ts` owns `LibraryState`: `phase`
 (`loading`, `ready` or `unavailable`), `slots`, `tracks`, per-row `pending`
-(`adding` or `deleting`), `cover`, `coverPending`, `repeat`, `shuffle`, `used`
+(`adding` or `deleting`), `cover`, `coverPending`, `demoLoading`, `repeat`, `shuffle`, `used`
 and `notice`. React reads it with `getSnapshot()` and `subscribe()`. `connect()`
 follows the [audio events](playback.md#audio-controller) and starts loading
-once, also under Strict Mode. No command runs and nothing is saved until
+once, also under Strict Mode. User commands and playback saves wait until
 `phase` is `ready`. Unavailable storage sets `unavailable` and shows a notice.
 
 `add(row, file)` skips a duplicate with a notice: a file with the same name,

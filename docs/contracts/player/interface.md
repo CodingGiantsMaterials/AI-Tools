@@ -55,8 +55,8 @@ translated accessible names, without custom keyboard shortcuts.
 ## Messages
 
 One `role="status"` line under the content shows, in priority order, the
-library notice, the audio error, the loading message and the ready-for-offline
-message. A later audio error clears an older notice, so the newer message is
+library notice, the audio error and the demo download message.
+A later audio error clears an older notice, so the newer message is
 shown. The update offer is a separate `role="status"` element in the header
 with its own Update button, so other messages never hide it and it never moves
 the content.

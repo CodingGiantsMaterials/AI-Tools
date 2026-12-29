@@ -28,13 +28,15 @@ on the preview.
 `workbox.globPatterns: ['**/*.{js,css,html,png}']`. The plugin's `base` and
 `scope` default to the Vite base from `appConfig`, so the published path is set
 only in `vite.shared.ts`. The generated worker
-precaches `index.html`, the JavaScript, the CSS, the `workbox-window` chunk and
-the logo. It answers navigations inside its scope with the cached `index.html`
-and removes outdated precaches. It skips waiting only on the `SKIP_WAITING`
+precaches `index.html`, the JavaScript, the CSS, the `workbox-window` chunk,
+the logo, `demo/index.html` and `demo/cover.png`. It answers navigations inside
+its scope with the cached `index.html` and removes outdated precaches.
+It skips waiting only on the `SKIP_WAITING`
 message and never claims clients. Its scope cannot extend beyond
-`/AI-Tools/Player/` ([addresses](../shared.md#addresses)). Tracks and the cover
-never enter Cache Storage: they stay in [IndexedDB](local-data.md#database) and
-play from `blob:` URLs.
+`/AI-Tools/Player/` ([addresses](../shared.md#addresses)). User files and
+demo tracks stay in IndexedDB and use `blob:` URLs.
+The [demo](local-data.md#demo-library) needs a network connection to
+download its MP3s even when its cover is already cached.
 
 `App` registers the worker with `useRegisterSW` from
 `virtual:pwa-register/react`, so the registration code is bundled and the CSP
