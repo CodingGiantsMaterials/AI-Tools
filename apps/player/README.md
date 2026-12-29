@@ -32,9 +32,9 @@ message; the library stays unchanged.
 
 The [demo](https://codinggiantsmaterials.github.io/AI-Tools/Player/demo/)
 has its own library with six sample MP3s and a cover. Open it online the first
-time to download the tracks. If the demo reports missing files, reload it
-when connected to resume the download. The demo remembers your changes,
-including tracks you remove.
+time to download the tracks. You can play and edit saved tracks while missing
+files download. If a download fails, reload the page when connected to try
+again. The demo remembers your changes, including tracks you remove.
 
 ## Privacy and local data
 

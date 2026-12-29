@@ -67,7 +67,8 @@ export function App({ isDemo = typeof window !== 'undefined' && isDemoPath(windo
     };
   }, [audio, library]);
 
-  const status = libraryState.notice ? noticeText(libraryState.notice, m) : audioState.error ? m[audioErrors[audioState.error]] : '';
+  const status = libraryState.notice ? noticeText(libraryState.notice, m)
+    : audioState.error ? m[audioErrors[audioState.error]] : libraryState.demoLoading ? m.demoLoading : '';
   return <div className={styles.app}>
     <Header className={styles.header} title="Player" language={language} theme={theme} labels={m}
       onLanguageChange={(value) => { setLanguage(value); savePreference(preferencePrefix, 'language', value); }}

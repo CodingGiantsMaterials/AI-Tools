@@ -24,12 +24,11 @@ export class LibraryError extends Error {
 }
 
 export interface LibraryStore {
-  load(): Promise<StoredLibrary>;
-  addTrack(track: Track, file: Blob, index: number): Promise<void>;
+  load(demoSize?: number): Promise<StoredLibrary>;
+  addTrack(track: Track, file: Blob, index: number, source?: 'user' | 'demo'): Promise<boolean>;
   deleteTrack(trackId: string, index: number): Promise<void>;
-  replaceCover(cover: Cover): Promise<void>;
+  replaceCover(cover: Cover, mode?: 'replace' | 'ifMissing'): Promise<Cover>;
   saveSession(session: Session): Promise<void>;
-  savePendingDemo(indices: number[]): Promise<void>;
   readAudio(trackId: string): Promise<Blob>;
 }
 
@@ -84,6 +83,18 @@ function failure(error: DOMException | null, mode: IDBTransactionMode): LibraryE
   return new LibraryError(error?.name === 'QuotaExceededError' ? 'quota' : mode === 'readonly' ? 'read' : 'write');
 }
 
+/** A late download must still own its row, even if another tab filled and then cleared it. */
+function finishDemoRow(tx: IDBTransaction, index: number, requirePending: boolean, fail: (code: LibraryErrorCode) => void): void {
+  const sessions = tx.objectStore(store.session);
+  const request = sessions.get('demo');
+  request.onsuccess = () => {
+    const pending: unknown = request.result?.pending;
+    if (Array.isArray(pending) && pending.includes(index)) {
+      sessions.put({ id: 'demo', pending: pending.filter((row) => row !== index) });
+    } else if (requirePending) fail('conflict');
+  };
+}
+
 /**
  * Library data in IndexedDB. Files are validated and prepared before a transaction starts; a transaction
  * issues only IndexedDB requests, and an operation succeeds only when the whole transaction completes.
@@ -98,25 +109,56 @@ export class LibraryRepository implements LibraryStore {
     this.databaseName = databaseName;
   }
 
-  load(): Promise<StoredLibrary> {
-    return this.transaction([store.tracks, store.slots, store.cover, store.session], 'readonly', (tx) => {
+  load(demoSize = 0): Promise<StoredLibrary> {
+    return this.transaction([store.tracks, store.slots, store.cover, store.session], demoSize ? 'readwrite' : 'readonly', (tx) => {
       const tracks = tx.objectStore(store.tracks).getAll();
       const slots = tx.objectStore(store.slots).getAll();
       const cover = tx.objectStore(store.cover).get(store.cover);
       const session = tx.objectStore(store.session).get(store.session);
       const demo = tx.objectStore(store.session).get('demo');
-      return () => reconcile(tracks.result, slots.result, cover.result, session.result, demo.result?.pending);
+      let library: StoredLibrary;
+      // Requests complete in order. Initialize from the same snapshot that owns the write lock.
+      demo.onsuccess = () => {
+        library = reconcile(tracks.result, slots.result, cover.result, session.result, demo.result?.pending);
+        if (!demoSize) return;
+        const { pendingDemo, slots: rows } = library;
+        // Legacy imports could commit a row before saving the initial paused selection.
+        if (!session.result && pendingDemo?.some((index) => rows[index]) && library.tracks[0]) {
+          library.session.currentTrackId = library.tracks[0].id;
+          tx.objectStore(store.session).put({ id: store.session, ...library.session });
+        }
+        // Older nonempty playlists may have been edited. Only restart an empty one.
+        const pending = pendingDemo ?? (library.tracks.length ? [] : Array.from({ length: demoSize }, (_, i) => i));
+        library.pendingDemo = pending.filter((index) => index < demoSize && !rows[index]);
+        if (pendingDemo === null || library.pendingDemo.length !== pending.length) {
+          tx.objectStore(store.session).put({ id: 'demo', pending: library.pendingDemo });
+        }
+      };
+      return () => library;
     });
   }
 
   /** Stores the file itself with its metadata and row in one transaction; an occupied row is a conflict. */
-  addTrack(track: Track, file: Blob, index: number): Promise<void> {
+  addTrack(track: Track, file: Blob, index: number, source: 'user' | 'demo' = 'user'): Promise<boolean> {
     if (!validTrack(track) || !validIndex(index) || !(file instanceof Blob)) return Promise.reject(new LibraryError('write'));
     const record = { ...track };
-    return this.transaction([store.tracks, store.audio, store.slots], 'readwrite', (tx, fail) => {
+    return this.transaction([store.tracks, store.audio, store.slots, store.session], 'readwrite', (tx, fail) => {
       const tracks = tx.objectStore(store.tracks);
       const slots = tx.objectStore(store.slots);
+      let selected = false;
       const write = () => {
+        finishDemoRow(tx, index, source === 'demo', fail);
+        if (source === 'demo') {
+          // A deselected nonempty library stays deselected. Commit the first selection with its file.
+          const count = slots.count();
+          const sessions = tx.objectStore(store.session);
+          const session = sessions.get(store.session);
+          session.onsuccess = () => {
+            if (count.result !== 0) return;
+            selected = true;
+            sessions.put({ ...session.result, id: store.session, currentTrackId: record.id, position: 0 });
+          };
+        }
         tracks.add(record);
         tx.objectStore(store.audio).add({ trackId: record.id, blob: file } satisfies AudioRecord);
         slots.put({ index, trackId: record.id } satisfies SlotRecord);
@@ -128,26 +170,42 @@ export class LibraryRepository implements LibraryStore {
         const owner = tracks.count(slot.result.trackId);
         owner.onsuccess = () => { if (owner.result) fail('conflict'); else write(); };
       };
-      return () => undefined;
+      return () => selected;
     });
   }
 
   deleteTrack(trackId: string, index: number): Promise<void> {
     if (!validId(trackId) || !validIndex(index)) return Promise.reject(new LibraryError('write'));
-    return this.transaction([store.tracks, store.audio, store.slots], 'readwrite', (tx) => {
+    return this.transaction([store.tracks, store.audio, store.slots, store.session], 'readwrite', (tx, fail) => {
       tx.objectStore(store.tracks).delete(trackId);
       tx.objectStore(store.audio).delete(trackId);
       const slots = tx.objectStore(store.slots);
       const slot = slots.get(index);
-      slot.onsuccess = () => { if (validSlot(slot.result) && slot.result.trackId === trackId) slots.delete(index); };
+      slot.onsuccess = () => {
+        if (validSlot(slot.result) && slot.result.trackId === trackId) {
+          finishDemoRow(tx, index, false, fail);
+          slots.delete(index);
+        }
+      };
       return () => undefined;
     });
   }
 
-  replaceCover(cover: Cover): Promise<void> {
+  replaceCover(cover: Cover, mode: 'replace' | 'ifMissing' = 'replace'): Promise<Cover> {
     if (!validCover(cover)) return Promise.reject(new LibraryError('write'));
     const record = { id: store.cover, imageId: cover.imageId, format: cover.format, blob: cover.blob };
-    return this.transaction([store.cover], 'readwrite', (tx) => { tx.objectStore(store.cover).put(record); return () => undefined; });
+    return this.transaction([store.cover], 'readwrite', (tx) => {
+      const covers = tx.objectStore(store.cover);
+      if (mode === 'replace') covers.put(record);
+      else {
+        const current = covers.get(store.cover);
+        current.onsuccess = () => {
+          if (validCover(current.result)) cover = current.result;
+          else covers.put(record);
+        };
+      }
+      return () => cover;
+    });
   }
 
   /**
@@ -157,14 +215,6 @@ export class LibraryRepository implements LibraryStore {
   saveSession(session: Session): Promise<void> {
     const record = { id: store.session, ...session, used: [...session.used] };
     return this.transaction([store.session], 'readwrite', (tx) => { tx.objectStore(store.session).put(record); tx.commit(); return () => undefined; });
-  }
-
-  /** Playback saves must never reset the progress of a demo import. */
-  savePendingDemo(indices: number[]): Promise<void> {
-    return this.transaction([store.session], 'readwrite', (tx) => {
-      tx.objectStore(store.session).put({ id: 'demo', pending: indices });
-      return () => undefined;
-    });
   }
 
   readAudio(trackId: string): Promise<Blob> {
