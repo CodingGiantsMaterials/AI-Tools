@@ -19,7 +19,7 @@ export function isDemoPath(pathname: string): boolean {
 
 function noticeText(notice: Notice, m: Messages): string {
   switch (notice.code) {
-    case 'coverQuota': case 'coverFailed': case 'coverDisplay': case 'unavailable': return m[notice.code];
+    case 'coverQuota': case 'coverFailed': case 'coverDisplay': case 'unavailable': case 'demoIncomplete': return m[notice.code];
     default: return m[notice.code](notice.name);
   }
 }

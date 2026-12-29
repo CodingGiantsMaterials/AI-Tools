@@ -28,6 +28,14 @@ Files that are not MP3 files or supported images, duplicates with the same name,
 size and modification time, and files that cannot be saved are refused with a
 message; the library stays unchanged.
 
+## Demo playlist
+
+The [demo](https://codinggiantsmaterials.github.io/AI-Tools/Player/demo/)
+has its own library with six sample MP3s and a cover. Open it online the first
+time to download the tracks. If the demo reports missing files, reload it
+when connected to resume the download. The demo remembers your changes,
+including tracks you remove.
+
 ## Privacy and local data
 
 Files are read in the browser, and the originals are never modified. The library
@@ -82,6 +90,7 @@ service worker registration with the self-signed certificate.
 
 ```powershell
 npm run build -w @ai-tools/player
+node --test apps/player/tests/demo.test.mjs
 npm run preview -w @ai-tools/player
 ```
 

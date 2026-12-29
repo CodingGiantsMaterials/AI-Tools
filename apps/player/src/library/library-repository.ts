@@ -8,7 +8,14 @@ const store = { tracks: 'tracks', audio: 'audioBlobs', slots: 'slots', cover: 'c
 const maximumRows = 1000;
 
 export interface Cover { imageId: string; format: ImageFormat; blob: Blob }
-export interface StoredLibrary { tracks: Track[]; slots: Slots; cover: Cover | null; session: Session }
+export interface StoredLibrary {
+  tracks: Track[];
+  slots: Slots;
+  cover: Cover | null;
+  session: Session;
+  /** null predates demo initialization. An empty list means all demo rows have been handled. */
+  pendingDemo: number[] | null;
+}
 
 export type LibraryErrorCode = 'unavailable' | 'read' | 'write' | 'quota' | 'conflict' | 'missing';
 export class LibraryError extends Error {
@@ -22,6 +29,7 @@ export interface LibraryStore {
   deleteTrack(trackId: string, index: number): Promise<void>;
   replaceCover(cover: Cover): Promise<void>;
   saveSession(session: Session): Promise<void>;
+  savePendingDemo(indices: number[]): Promise<void>;
   readAudio(trackId: string): Promise<Blob>;
 }
 
@@ -46,7 +54,7 @@ function validCover(value: unknown): value is Cover {
 }
 
 /** Shape-checks stored records and drops anything that does not reference an existing, placed track. */
-function reconcile(trackValues: unknown[], slotValues: unknown[], coverValue: unknown, sessionValue: unknown): StoredLibrary {
+function reconcile(trackValues: unknown[], slotValues: unknown[], coverValue: unknown, sessionValue: unknown, pending: unknown): StoredLibrary {
   const known = new Map(trackValues.filter(validTrack).map((track) => [track.id, track]));
   const slots: (string | null)[] = [];
   const tracks: Track[] = [];
@@ -68,7 +76,8 @@ function reconcile(trackValues: unknown[], slotValues: unknown[], coverValue: un
     used: Array.isArray(saved.used) ? [...new Set(saved.used.filter((id): id is string => typeof id === 'string' && placed.has(id)))] : [],
   };
   if (!session.currentTrackId) session.position = 0;
-  return { tracks, slots, cover: validCover(coverValue) ? coverValue : null, session };
+  const pendingDemo = Array.isArray(pending) ? pending.filter(validIndex) : null;
+  return { tracks, slots, cover: validCover(coverValue) ? coverValue : null, session, pendingDemo };
 }
 
 function failure(error: DOMException | null, mode: IDBTransactionMode): LibraryError {
@@ -95,7 +104,8 @@ export class LibraryRepository implements LibraryStore {
       const slots = tx.objectStore(store.slots).getAll();
       const cover = tx.objectStore(store.cover).get(store.cover);
       const session = tx.objectStore(store.session).get(store.session);
-      return () => reconcile(tracks.result, slots.result, cover.result, session.result);
+      const demo = tx.objectStore(store.session).get('demo');
+      return () => reconcile(tracks.result, slots.result, cover.result, session.result, demo.result?.pending);
     });
   }
 
@@ -147,6 +157,14 @@ export class LibraryRepository implements LibraryStore {
   saveSession(session: Session): Promise<void> {
     const record = { id: store.session, ...session, used: [...session.used] };
     return this.transaction([store.session], 'readwrite', (tx) => { tx.objectStore(store.session).put(record); tx.commit(); return () => undefined; });
+  }
+
+  /** Playback saves must never reset the progress of a demo import. */
+  savePendingDemo(indices: number[]): Promise<void> {
+    return this.transaction([store.session], 'readwrite', (tx) => {
+      tx.objectStore(store.session).put({ id: 'demo', pending: indices });
+      return () => undefined;
+    });
   }
 
   readAudio(trackId: string): Promise<Blob> {

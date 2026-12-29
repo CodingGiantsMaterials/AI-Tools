@@ -24,6 +24,20 @@ it reloads. The database name identifies the application; it is not an
 isolation boundary from other
 [same-origin applications](../shared.md#shared-origin).
 
+## Demo library
+
+`/AI-Tools/Player/demo/` uses a separate database, `ai-tools-player-demo`,
+with the same schema. A second record in the `session` store holds
+`{ id: 'demo', pending: number[] }`. Its row indices survive playback saves.
+The controller records the initial rows before saving files. On each visit,
+it skips occupied rows, retries missing files and keeps only unfinished rows
+in `pending`. An empty array keeps later deletions permanent. A stored cover
+is reused independently of the track list.
+
+Older demo libraries have no progress record. An empty list, including one
+with a saved cover, starts the import. Existing nonempty lists are preserved
+because a missing row may have been cleared by the user.
+
 ## Transactions
 
 Each operation validates and prepares its input before it starts one
@@ -53,7 +67,7 @@ library change is one transaction, no tab can leave a partial track or cover.
 
 ## Library controller
 
-`LibraryController(repository, audio, random = Math.random)` in
+`LibraryController(repository, audio, random = Math.random, demo = false)` in
 `apps/player/src/library/library-controller.ts` owns `LibraryState`: `phase`
 (`loading`, `ready` or `unavailable`), `slots`, `tracks`, per-row `pending`
 (`adding` or `deleting`), `cover`, `coverPending`, `repeat`, `shuffle`, `used`
